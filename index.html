@@ -99,10 +99,13 @@
                 <input type="search" id="search-input" name="q" class="search-input"
                   placeholder="Enter a title (e.g. The Last of Us, Dune, Crave originals...)" required
                   autocomplete="off" autocapitalize="words" spellcheck="false" aria-required="true"
-                  aria-describedby="search-tip">
+                  aria-describedby="search-tip" role="combobox" aria-autocomplete="list"
+                  aria-expanded="false" aria-controls="autocomplete-list">
                 <button type="button" id="clear-search-btn" class="clear-btn" aria-label="Clear search input" hidden>
                   <span aria-hidden="true">✕</span>
                 </button>
+                <ul id="autocomplete-list" class="autocomplete-list" role="listbox" aria-label="Title suggestions"
+                  hidden></ul>
               </div>
               <button type="submit" id="search-submit-btn" class="btn btn-search">
                 <span class="btn-text">Find Streaming Service</span>

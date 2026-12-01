@@ -8,6 +8,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const searchHandler = require('./api/search.js');
+const autocompleteHandler = require('./api/autocomplete.js');
 
 const PORT = process.env.PORT || 3000;
 const STATIC_DIR = __dirname;
@@ -49,6 +50,11 @@ const server = http.createServer(async (req, res) => {
   // Route: /api/search
   if (pathname === '/api/search') {
     return searchHandler(req, res);
+  }
+
+  // Route: /api/autocomplete
+  if (pathname === '/api/autocomplete') {
+    return autocompleteHandler(req, res);
   }
 
   // Route: Static files

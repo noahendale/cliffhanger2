@@ -6,6 +6,10 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  debounce,
+  formatSuggestionTitle,
+  fetchSuggestions,
+  prioritizePreferredItem,
   calculateRelevanceScore,
   sortResults,
   searchDemoData,
@@ -15,6 +19,7 @@ const {
   CANADIAN_PROVIDER_DIRECT_LINKS
 } = require('../client.js');
 const apiSearch = require('../api/search.js');
+const apiAutocomplete = require('../api/autocomplete.js');
 
 describe('HTML Escaping & Security', () => {
   it('escapes dangerous HTML characters to prevent XSS', () => {
@@ -140,5 +145,172 @@ describe('Serverless Backend Proxy (Option 1)', () => {
     const movieData = await apiSearch.handleSearch('Dune', 'movie');
     assert.ok(movieData.results.length >= 1);
     assert.equal(movieData.results[0].title, 'Dune: Part Two');
+  });
+});
+
+describe('Autocomplete Client Utilities & Fallback', () => {
+  it('debounces rapid calls into a single invocation and supports cancel()', async () => {
+    let calls = 0;
+    let lastArg = null;
+    const debounced = debounce((val) => {
+      calls += 1;
+      lastArg = val;
+    }, 30);
+
+    debounced('d');
+    debounced('du');
+    debounced('dun');
+    debounced('dune');
+
+    assert.equal(calls, 0, 'Should not fire immediately');
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(calls, 1, 'Should coalesce rapid calls into 1 invocation');
+    assert.equal(lastArg, 'dune');
+
+    debounced('cancelled');
+    debounced.cancel();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(calls, 1, 'Cancelled call should not execute');
+  });
+
+  it('formats suggestion titles with release year when available', () => {
+    assert.equal(formatSuggestionTitle({ title: 'Dune', year: '2021' }), 'Dune (2021)');
+    assert.equal(formatSuggestionTitle({ title: 'Dune', year: '' }), 'Dune');
+    assert.equal(formatSuggestionTitle({ title: 'The Bear' }), 'The Bear');
+  });
+
+  it('skips queries shorter than 2 characters and falls back to demo data when fetch fails', async () => {
+    const shortResults = await fetchSuggestions('d', 'all', { cache: new Map() });
+    assert.deepEqual(shortResults, []);
+
+    const originalFetch = global.fetch;
+    global.fetch = async () => {
+      throw new Error('Network offline');
+    };
+
+    try {
+      const suggestions = await fetchSuggestions('Sev', 'all', { cache: new Map() });
+      assert.ok(suggestions.length >= 1);
+      assert.equal(suggestions[0].title, 'Severance');
+      assert.equal(suggestions[0].year, '2022');
+      assert.equal(suggestions[0].media_type, 'tv');
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  it('caches autocomplete responses to avoid duplicate API requests', async () => {
+    const originalFetch = global.fetch;
+    let fetchCount = 0;
+    const cache = new Map();
+
+    global.fetch = async () => {
+      fetchCount += 1;
+      return {
+        ok: true,
+        json: async () => ({
+          suggestions: [{ id: 438631, title: 'Dune', media_type: 'movie', year: '2021' }],
+          isDemo: false
+        })
+      };
+    };
+
+    try {
+      const first = await fetchSuggestions('Dune', 'all', { cache });
+      const second = await fetchSuggestions('dune', 'all', { cache });
+      assert.equal(fetchCount, 1, 'Repeated query should hit client cache');
+      assert.equal(first[0].year, '2021');
+      assert.equal(second[0].title, 'Dune');
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  it('prioritizes selected preferredId when disambiguating identical titles', () => {
+    const items = [
+      { id: 438631, title: 'Dune', year: '2021' },
+      { id: 841, title: 'Dune', year: '1984' }
+    ];
+    const prioritized = prioritizePreferredItem(items, 841);
+    assert.equal(prioritized[0].id, 841);
+    assert.equal(prioritized[0].year, '1984');
+  });
+});
+
+describe('Serverless Autocomplete Endpoint (/api/autocomplete)', () => {
+  it('returns demo suggestions with year and media_type, respecting media filter', async () => {
+    const tvData = await apiAutocomplete.handleAutocomplete('Dune', 'tv');
+    assert.equal(tvData.suggestions.length, 0);
+
+    const movieData = await apiAutocomplete.handleAutocomplete('Dune', 'movie');
+    assert.ok(movieData.suggestions.length >= 1);
+    assert.equal(movieData.suggestions[0].title, 'Dune: Part Two');
+    assert.equal(movieData.suggestions[0].year, '2024');
+    assert.equal(movieData.suggestions[0].media_type, 'movie');
+  });
+
+  it('returns empty suggestions for queries shorter than 2 characters', async () => {
+    const data = await apiAutocomplete.handleAutocomplete('S', 'all');
+    assert.deepEqual(data.suggestions, []);
+  });
+
+  it('adds distinguishing hints when items share the same title, year, and media_type', () => {
+    const formatted = apiAutocomplete.formatSuggestions([
+      {
+        id: 1,
+        title: 'Pinocchio',
+        media_type: 'movie',
+        year: '2022',
+        original_title: '',
+        overview: 'Guillermo del Toro dark stop-motion musical adaptation in Fascist Italy.',
+        popularity: 50,
+        vote_average: '8.1'
+      },
+      {
+        id: 2,
+        title: 'Pinocchio',
+        media_type: 'movie',
+        year: '2022',
+        original_title: '',
+        overview: 'Live-action Disney musical retelling starring Tom Hanks as Geppetto.',
+        popularity: 45,
+        vote_average: '6.6'
+      }
+    ], 'Pinocchio');
+
+    assert.equal(formatted.length, 2);
+    assert.ok(formatted[0].hint.length > 0, 'First colliding item should have a disambiguating hint');
+    assert.ok(formatted[1].hint.length > 0, 'Second colliding item should have a disambiguating hint');
+    assert.notEqual(formatted[0].hint, formatted[1].hint);
+  });
+
+  it('serves HTTP GET requests with caching and validates missing query parameter', async () => {
+    const createMockRes = () => {
+      const headers = {};
+      let body = '';
+      return {
+        statusCode: 200,
+        headers,
+        setHeader(k, v) { headers[k.toLowerCase()] = v; },
+        end(chunk) { if (chunk) body += chunk; },
+        json() { return JSON.parse(body); }
+      };
+    };
+
+    const badRes = createMockRes();
+    await apiAutocomplete({ method: 'GET', url: '/api/autocomplete', headers: { host: 'localhost' } }, badRes);
+    assert.equal(badRes.statusCode, 400);
+
+    const missRes = createMockRes();
+    await apiAutocomplete({ method: 'GET', url: '/api/autocomplete?q=sev&type=tv', headers: { host: 'localhost' } }, missRes);
+    assert.equal(missRes.statusCode, 200);
+    assert.equal(missRes.headers['x-cache'], 'MISS');
+    assert.equal(missRes.json().suggestions[0].title, 'Severance');
+    assert.equal(missRes.json().suggestions[0].year, '2022');
+
+    const hitRes = createMockRes();
+    await apiAutocomplete({ method: 'GET', url: '/api/autocomplete?q=sev&type=tv', headers: { host: 'localhost' } }, hitRes);
+    assert.equal(hitRes.statusCode, 200);
+    assert.equal(hitRes.headers['x-cache'], 'HIT');
   });
 });
